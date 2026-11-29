@@ -11,7 +11,7 @@
             WORKER_URL: '',        // например https://aura-api.ваш-поддомен.workers.dev
             BOT_USERNAME: '',      // имя бота без @
             APP_SHORT_NAME: '',    // короткое имя Mini App из BotFather (если задано)
-            LIMITS_ENABLED: false, // лимиты бесплатного режима, включим вместе с оплатой 
+            LIMITS_ENABLED: false, // лимиты бесплатного режима, включим вместе с оплатой
             FREE_FAVORITES_LIMIT: 5,
             FREE_PLAY_MINUTES: 30
         };
@@ -1333,29 +1333,37 @@
 
                     const hasSearchQuery = searchQuery.trim().length > 0;
 
-                    let path = `/json/stations/search?order=clickcount&reverse=true&hidebroken=true&is_https=true`;
-                    if (!hasSearchQuery && activeGenre === 'All' && activeCountry === 'All') {
-                        path += '&limit=60';
-                    } else {
-                        path += '&limit=200';
-                    }
+                    const base = `/json/stations/search?order=clickcount&reverse=true&hidebroken=true&is_https=true`
+                        + ((!hasSearchQuery && activeGenre === 'All' && activeCountry === 'All') ? '&limit=60' : '&limit=200');
+                    const genreTag = activeGenre !== 'All' ? ((GENRE_MAPPINGS[activeGenre] || [])[0] || '') : '';
+                    const countryPart = activeCountry !== 'All' ? `&countrycode=${encodeURIComponent(activeCountry)}` : '';
+                    const q = searchQuery.trim();
 
-                    if (hasSearchQuery) path += `&name=${encodeURIComponent(searchQuery.trim())}`;
-                    if (activeGenre !== 'All') {
-                        const tagsArr = GENRE_MAPPINGS[activeGenre] || [];
-                        if (tagsArr.length > 0) {
-                            path += `&tag=${encodeURIComponent(tagsArr[0])}`;
-                        }
+                    // Запросы: по названию станции и (если есть текст поиска) по тегу, то есть по жанру или стилю
+                    const paths = [];
+                    paths.push(base + countryPart
+                        + (hasSearchQuery ? `&name=${encodeURIComponent(q)}` : '')
+                        + (genreTag ? `&tag=${encodeURIComponent(genreTag)}` : ''));
+                    if (hasSearchQuery) {
+                        paths.push(base + countryPart
+                            + (genreTag ? `&tagList=${encodeURIComponent(genreTag + ',' + q)}` : `&tag=${encodeURIComponent(q)}`));
                     }
-                    if (activeCountry !== 'All') path += `&countrycode=${encodeURIComponent(activeCountry)}`;
 
                     let result = [];
                     let failed = false;
                     try {
-                        const data = await apiGet(path);
-                        if (!Array.isArray(data)) throw new Error('Bad response');
-                        // Отсекаем плейлисты и HLS: обычный тег audio их не играет
-                        result = data.map(mapApiStation).filter(st => st.url && !/\.(m3u8|m3u|pls)(\?|$)/i.test(st.url));
+                        const settled = await Promise.allSettled(paths.map(apiGet));
+                        const okLists = settled.filter(r => r.status === 'fulfilled' && Array.isArray(r.value)).map(r => r.value);
+                        if (okLists.length === 0) throw new Error('Bad response');
+                        const seen = new Set();
+                        // Сначала совпадения по названию, затем по тегу; повторы убираем
+                        okLists.flat().forEach(raw => {
+                            const st = mapApiStation(raw);
+                            if (seen.has(st.id)) return;
+                            seen.add(st.id);
+                            // Отсекаем плейлисты и HLS: обычный тег audio их не играет
+                            if (st.url && !/\.(m3u8|m3u|pls)(\?|$)/i.test(st.url)) result.push(st);
+                        });
                     } catch (err) {
                         failed = true;
                     }
